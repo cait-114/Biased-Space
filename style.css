@@ -136,8 +136,7 @@ button:hover {
     display: inline-block;
     width: 20px;
     height: 20px;
-    color: #fff;
-    /* Neutral color for rules to emphasize shape independence */
+    /* Colour is set from SHAPE_COLORS in game.js so it matches the game */
 }
 
 .square {
@@ -183,13 +182,37 @@ button:hover {
     margin: 6px 0;
 }
 
-#debrief .lesson {
-    color: #58a6ff;
-    margin-top: 10px;
-}
-
 .hint {
     font-size: 13px;
     color: var(--accent-grey);
     margin: 8px 0 0;
+}
+
+/* Difficulty choice and game-over buttons */
+.buttons {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+}
+
+.difficulty-btn {
+    min-width: 110px;
+}
+
+button.secondary {
+    background-color: #30363d;
+}
+
+button.secondary:hover {
+    background-color: #484f58;
+}
+
+.hard-note {
+    font-size: 13px;
+    color: var(--accent-grey);
+    margin: 4px 0 0;
+}
+
+.choose {
+    margin: 18px 0 10px;
 }

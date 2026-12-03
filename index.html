@@ -18,8 +18,11 @@
                 <h1>GAME OVER</h1>
                 <p>Final Score: <span id="final-score">0</span></p>
                 <div id="debrief"></div>
-                <button id="restart-btn">Play Again</button>
-                <p class="hint">or press ENTER</p>
+                <div class="buttons">
+                    <button id="restart-btn">Play Again</button>
+                    <button id="change-difficulty-btn" class="secondary">Change Difficulty</button>
+                </div>
+                <p class="hint">or press ENTER to play again</p>
             </div>
             <div id="ai-status">
                 <p>AI STATUS: <span id="ai-state-text" class="blink">OBSERVING</span></p>
@@ -31,10 +34,16 @@
                 <div class="rules">
                     <p><span class="icon square">■</span> SHOOT (Square)</p>
                     <p><span class="icon circle">●</span> IGNORE (Circle)</p>
-                    <p><span class="icon triangle">▲</span> CATCH (Triangle)</p>
+                    <p><span class="icon triangle">▼</span> CATCH (Triangle)</p>
                 </div>
-                <button id="start-btn">Start Mission</button>
-                <p class="hint">or press ENTER</p>
+                <p class="hard-note">On Hard, colours are random. Go by shape.</p>
+                <p class="choose">Choose a difficulty to start:</p>
+                <div class="buttons">
+                    <button class="difficulty-btn" data-level="easy">Easy</button>
+                    <button class="difficulty-btn" data-level="normal">Normal</button>
+                    <button class="difficulty-btn" data-level="hard">Hard</button>
+                </div>
+                <p class="hint">or press 1, 2 or 3</p>
             </div>
         </div>
     </div>

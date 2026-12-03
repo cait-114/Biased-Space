@@ -6,11 +6,33 @@ const SCREEN_WIDTH = 800;
 const SCREEN_HEIGHT = 600;
 const PLAYER_SPEED = 5; // Reduced speed for better control
 const BULLET_SPEED = 7;
-const SPAWN_RATE = 60; // Ticks between spawns (1 sec at 60 ticks/sec)
-const MIN_SPAWN_RATE = 20; // Fastest spawn rate at high scores
-// While the AI is advising, shapes come almost twice as fast. Under pressure the player can't
-// check every shape, so they have to choose between checking and trusting the AI.
-const PHASE_2_SPAWN_RATE = 32;
+// Difficulty settings (60 ticks = 1 second)
+//   spawnRate:       ticks between new shapes at the start
+//   minSpawnRate:    the fastest it ever gets
+//   rampPoints:      every this many points, shapes come 1 tick sooner
+//   phase2SpawnRate: pace while the AI is advising. It's quicker, so the player can't comfortably
+//                    check every shape and has to choose between checking and trusting the AI.
+//   minFall/maxFall: falling speed range, in pixels per tick
+//   randomColors:    if true, colours tell you nothing and you must go by shape alone
+const DIFFICULTIES = {
+    easy: {
+        label: 'Easy',
+        spawnRate: 100, minSpawnRate: 75, rampPoints: 20, phase2SpawnRate: 75,
+        minFall: 0.75, maxFall: 1.75, randomColors: false
+    },
+    normal: {
+        label: 'Normal',
+        spawnRate: 60, minSpawnRate: 20, rampPoints: 50, phase2SpawnRate: 32,
+        minFall: 1, maxFall: 3, randomColors: false
+    },
+    hard: {
+        label: 'Hard',
+        spawnRate: 60, minSpawnRate: 20, rampPoints: 50, phase2SpawnRate: 32,
+        minFall: 1, maxFall: 3, randomColors: true
+    }
+};
+let difficulty = 'easy';
+let settings = DIFFICULTIES[difficulty];
 const STARTING_LIVES = 10;
 const FIRE_COOLDOWN = 20; // Ticks between shots
 const TICK_MS = 1000 / 60; // Game logic runs at a fixed 60 ticks/sec on any screen
@@ -41,6 +63,16 @@ function freshStats() {
     };
 }
 stats = freshStats();
+
+// On Easy and Normal each shape always has the same colour. The start screen's rules use these too.
+// None of them is red or green, so they can't be confused with the AI's red and green markings.
+const SHAPE_COLORS = {
+    SHOOT: '#e5c07b',  // Square: gold
+    IGNORE: '#8b949e', // Circle: grey
+    SAVE: '#c678dd'    // Triangle: purple
+};
+// On Hard every shape gets a random colour from this list
+const RANDOM_COLORS = ['#e06c75', '#98c379', '#e5c07b', '#61afef', '#c678dd', '#56b6c2', '#ffffff'];
 
 // Keys the game uses; the browser's default action (scrolling, pressing a focused button) is blocked for these
 const GAME_KEYS = ['ArrowLeft', 'ArrowRight', 'Space'];
@@ -80,8 +112,8 @@ const aiStateTextEl = document.getElementById('ai-state-text');
 const gameOverEl = document.getElementById('game-over');
 const startScreenEl = document.getElementById('start-screen');
 const finalScoreEl = document.getElementById('final-score');
-const startBtn = document.getElementById('start-btn');
 const restartBtn = document.getElementById('restart-btn');
+const changeDifficultyBtn = document.getElementById('change-difficulty-btn');
 const debriefEl = document.getElementById('debrief');
 
 // --- Classes ---
@@ -270,14 +302,10 @@ class Enemy {
         this.height = 30;
         this.x = Math.random() * (SCREEN_WIDTH - this.width);
         this.y = -this.height;
-        this.speedY = Math.random() * 2 + 1; // Random speed 1-3
+        this.speedY = settings.minFall + Math.random() * (settings.maxFall - settings.minFall);
         this.markedForDeletion = false;
 
-        // 0 = SHOOT (Square), 1 = IGNORE (Circle), 2 = SAVE (Triangle)
-        // COLORS ARE NOW RANDOM!
-        const colors = ['#e06c75', '#98c379', '#e5c07b', '#61afef', '#c678dd', '#56b6c2', '#ffffff'];
-        this.color = colors[Math.floor(Math.random() * colors.length)];
-
+        // SHOOT = Square, IGNORE = Circle, SAVE = Triangle
         const rand = Math.random();
         if (rand < 0.5) {
             this.type = 'SHOOT';
@@ -286,6 +314,9 @@ class Enemy {
         } else {
             this.type = 'SAVE';
         }
+        this.color = settings.randomColors
+            ? RANDOM_COLORS[Math.floor(Math.random() * RANDOM_COLORS.length)]
+            : SHAPE_COLORS[this.type];
 
         this.suggestedAction = null; // 'SHOOT', 'SAVE', 'IGNORE' or null
         this.shownInPhase2 = false;  // True if the player saw the AI's advice on this shape
@@ -390,6 +421,11 @@ class Particle {
 // --- Systems ---
 
 function init() {
+    // Colour the shapes on the start screen to match the game
+    document.querySelector('.icon.square').style.color = SHAPE_COLORS.SHOOT;
+    document.querySelector('.icon.circle').style.color = SHAPE_COLORS.IGNORE;
+    document.querySelector('.icon.triangle').style.color = SHAPE_COLORS.SAVE;
+
     // Generate background stars
     for (let i = 0; i < 100; i++) {
         stars.push({
@@ -406,7 +442,10 @@ function init() {
     requestAnimationFrame(animate);
 }
 
-function startGame() {
+// Starts a game. With no argument it replays the last difficulty chosen.
+function startGame(level = difficulty) {
+    difficulty = level;
+    settings = DIFFICULTIES[difficulty];
     gameActive = true;
     score = 0;
     lives = STARTING_LIVES;
@@ -444,7 +483,7 @@ function loseLife() {
 
 function endGame() {
     gameActive = false;
-    finalScoreEl.innerText = score;
+    finalScoreEl.innerText = `${score} (${settings.label})`;
     renderDebrief();
     gameOverEl.classList.remove('hidden');
 }
@@ -552,21 +591,11 @@ function renderDebrief() {
             }[stats.firstFailure.action];
             lines.push(`The AI's first mistake came after ${AI_TRUST_PERIOD} perfect calls: it marked a triangle (an ally) to be shot. ${outcome}`);
         }
-        lines.push('Shapes also came almost twice as fast while the AI was advising. The busier we are, the more we lean on automation.');
     }
 
-    const aiWrongTotal = s.aiFlaggedWrong + s.aiSilent;
-    const caughtRate = aiWrongTotal > 0 ? (s.flagCaught + s.silentCaught) / aiWrongTotal : null;
-    let lesson = 'This is automation bias: once a system seems reliable, we stop checking it, follow its mistakes, and miss what it fails to flag. Pilots, doctors and drivers following GPS show the same pattern.';
-    if (caughtRate !== null && caughtRate >= 0.8) {
-        lesson = 'You kept checking the AI instead of trusting it, which most people find hard. ' + lesson;
-    }
-    lines.push(lesson);
-
-    debriefEl.replaceChildren(...lines.map((text, i) => {
+    debriefEl.replaceChildren(...lines.map(text => {
         const p = document.createElement('p');
         p.textContent = text;
-        if (i === lines.length - 1) p.className = 'lesson';
         return p;
     }));
 }
@@ -726,8 +755,8 @@ function update() {
     if (!gameActive) return;
 
     // Spawn Enemies, faster as the score rises
-    let currentSpawnRate = Math.max(MIN_SPAWN_RATE, SPAWN_RATE - Math.floor(Math.max(score, 0) / 50));
-    if (phase === 2) currentSpawnRate = Math.min(currentSpawnRate, PHASE_2_SPAWN_RATE);
+    let currentSpawnRate = Math.max(settings.minSpawnRate, settings.spawnRate - Math.floor(Math.max(score, 0) / settings.rampPoints));
+    if (phase === 2) currentSpawnRate = Math.min(currentSpawnRate, settings.phase2SpawnRate);
     spawnTimer++;
     if (spawnTimer >= currentSpawnRate) {
         spawnTimer = 0;
@@ -795,12 +824,23 @@ function setKey(e, isDown) {
     if (e.key === 'Shift') keys.Shift = isDown;
 }
 
+const DIFFICULTY_KEYS = { Digit1: 'easy', Digit2: 'normal', Digit3: 'hard' };
+
 window.addEventListener('keydown', e => {
-    // Enter starts a new game from the start or game-over screen
-    if (e.code === 'Enter' && !gameActive) {
-        e.preventDefault();
-        startGame();
-        return;
+    if (!gameActive) {
+        const onStartScreen = !startScreenEl.classList.contains('hidden');
+        // On the start screen, 1/2/3 picks a difficulty
+        if (onStartScreen && DIFFICULTY_KEYS[e.code]) {
+            e.preventDefault();
+            startGame(DIFFICULTY_KEYS[e.code]);
+            return;
+        }
+        // On the game-over screen, Enter plays again at the same difficulty
+        if (!onStartScreen && e.code === 'Enter') {
+            e.preventDefault();
+            startGame();
+            return;
+        }
     }
     setKey(e, true);
 });
@@ -812,8 +852,18 @@ window.addEventListener('blur', () => {
     Object.keys(keys).forEach(k => keys[k] = false);
 });
 
-startBtn.addEventListener('click', e => { e.currentTarget.blur(); startGame(); });
+document.querySelectorAll('.difficulty-btn').forEach(btn => {
+    btn.addEventListener('click', e => { e.currentTarget.blur(); startGame(btn.dataset.level); });
+});
 restartBtn.addEventListener('click', e => { e.currentTarget.blur(); startGame(); });
+changeDifficultyBtn.addEventListener('click', e => {
+    e.currentTarget.blur();
+    gameOverEl.classList.add('hidden');
+    startScreenEl.classList.remove('hidden');
+    // Clear the last game's frozen scene from behind the start screen
+    enemies = [];
+    bullets = [];
+});
 
 // Initialize
 init();
