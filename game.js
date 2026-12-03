@@ -5,7 +5,6 @@ const ctx = canvas.getContext('2d');
 const SCREEN_WIDTH = 800;
 const SCREEN_HEIGHT = 600;
 const PLAYER_SPEED = 5; // Reduced speed for better control
-const BULLET_SPEED = 7;
 // Difficulty settings (60 ticks = 1 second)
 //   spawnRate:       ticks between new shapes at the start
 //   minSpawnRate:    the fastest it ever gets
@@ -34,7 +33,12 @@ const DIFFICULTIES = {
 let difficulty = 'easy';
 let settings = DIFFICULTIES[difficulty];
 const STARTING_LIVES = 10;
-const FIRE_COOLDOWN = 20; // Ticks between shots
+const FIRE_COOLDOWN = 20; // Ticks between laser shots
+const AIM_SPEED = 1.5 * Math.PI / 180; // How fast the laser swings: 1.5 degrees per tick (90 per second)
+const MAX_AIM_ANGLE = 75 * Math.PI / 180; // Furthest the laser can tilt from straight up
+const LASER_FLASH = 10; // Ticks a laser shot stays visible
+const LASER_SLACK = 3; // Extra pixels around each shape that still count as a hit
+const LASER_RANGE = 1000; // Longer than the screen, so a miss reaches the edge
 const TICK_MS = 1000 / 60; // Game logic runs at a fixed 60 ticks/sec on any screen
 const PHASE_2_SCORE = 100; // Score that switches the AI from observing to advising
 const PHASE_2_SHAPES = 50; // Advised shapes the player handles before the AI takes over
@@ -91,7 +95,6 @@ let aiLockedIntent = null; // 'SHOOT' or 'SAVE'
 let targetSwitchCooldown = 0;
 
 let player;
-let bullets = [];
 let enemies = [];
 let particles = [];
 let stars = [];
@@ -126,99 +129,146 @@ class Player {
         this.y = SCREEN_HEIGHT - this.height - 20;
         this.color = '#58a6ff';
         this.cooldown = 0;
+        this.angle = 0;    // Laser aim in radians: 0 = straight up, negative = left, positive = right
+        this.laser = null; // The last shot, kept for a few ticks so it can be drawn
     }
+
+    // The laser fires from the tip of the ship
+    get muzzleX() { return this.x + this.width / 2; }
+    get muzzleY() { return this.y; }
 
     update() {
         if (phase < 3) {
-            if (keys.ArrowLeft) this.x -= PLAYER_SPEED;
-            if (keys.ArrowRight) this.x += PLAYER_SPEED;
-        } else {
-            // Phase 3: AI Movement
-            if (aiLockedTarget && !aiLockedTarget.markedForDeletion) {
-                const targetCenter = aiLockedTarget.x + aiLockedTarget.width / 2;
-                const playerCenter = this.x + this.width / 2;
-
-                if (playerCenter < targetCenter - 5) {
-                    this.x += PLAYER_SPEED;
-                } else if (playerCenter > targetCenter + 5) {
-                    this.x -= PLAYER_SPEED;
-                }
+            if (keys.Shift) {
+                // Shift + arrows: move the ship (to catch triangles)
+                if (keys.ArrowLeft) this.x -= PLAYER_SPEED;
+                if (keys.ArrowRight) this.x += PLAYER_SPEED;
+            } else {
+                // Arrows alone: swing the laser
+                if (keys.ArrowLeft) this.rotate(-AIM_SPEED);
+                if (keys.ArrowRight) this.rotate(AIM_SPEED);
             }
-        }
-
-        // Clamp to screen
-        if (this.x < 0) this.x = 0;
-        if (this.x + this.width > SCREEN_WIDTH) this.x = SCREEN_WIDTH - this.width;
-
-        if (phase < 3) {
-            // Manual Shoot
-            if (keys.Space && this.cooldown <= 0) {
-                this.shoot();
-                this.cooldown = FIRE_COOLDOWN;
-            }
+            if (keys.Space && this.cooldown <= 0) this.fire();
         } else {
-            // Phase 3: Player switches targets
+            // Phase 3: the AI is in control. Space makes it drop its target and pick another.
             if (keys.Space && targetSwitchCooldown <= 0) {
-                // Force AI to pick a new target
                 aiLockedTarget = null;
                 targetSwitchCooldown = 30; // Debounce
             }
         }
 
+        this.clamp();
         if (this.cooldown > 0) this.cooldown--;
         if (targetSwitchCooldown > 0) targetSwitchCooldown--;
+        if (this.laser && --this.laser.life <= 0) this.laser = null;
     }
 
-    applyTractorBeam(autoActive = false) {
-        if (keys.Shift || autoActive) {
-            // physics: pull enemies
-            enemies.forEach(e => {
-                if (!e.markedForDeletion) {
-                    // Check if within beam range (x-axis)
-                    // Beam width is slightly wider than player
-                    const beamWidth = this.width * 1.5;
-                    const beamX = this.x + this.width / 2 - beamWidth / 2;
+    clamp() {
+        if (this.x < 0) this.x = 0;
+        if (this.x + this.width > SCREEN_WIDTH) this.x = SCREEN_WIDTH - this.width;
+    }
 
-                    if (e.x + e.width > beamX && e.x < beamX + beamWidth) {
-                        // It's in the beam!
-                        // Pull towards center of beam
-                        const centerConnect = (this.x + this.width / 2) - (e.x + e.width / 2);
-                        e.x += centerConnect * 0.05; // Horizontal pull strength
+    rotate(delta) {
+        this.angle = Math.max(-MAX_AIM_ANGLE, Math.min(MAX_AIM_ANGLE, this.angle + delta));
+    }
 
-                        // Pull downwards (increase speed)
-                        e.y += 2; // Vertical pull strength
+    // Used by the AI: swing the laser a step toward a point. Returns true once it's aimed there.
+    aimToward(px, py) {
+        const wanted = Math.max(-MAX_AIM_ANGLE, Math.min(MAX_AIM_ANGLE,
+            Math.atan2(px - this.muzzleX, this.muzzleY - py)));
+        const diff = wanted - this.angle;
+        this.rotate(Math.max(-AIM_SPEED, Math.min(AIM_SPEED, diff)));
+        return Math.abs(wanted - this.angle) < AIM_SPEED;
+    }
 
-                        // Catch Zone Logic
-                        // If it's a SAVE target and very close to the player, "Catch" it safely!
-                        if (e.y + e.height > this.y - 10) {
-                            e.markedForDeletion = true;
-                            recordOutcome(e, 'SAVE');
-                            if (e.type === 'SAVE') {
-                                score += 20;
-                                trainingSamples++;
-                                // Green "Success" particles
-                                createExplosion(e.x + e.width / 2, e.y + e.height / 2, '#238636', 15);
-                            } else if (e.type === 'IGNORE') {
-                                // "Bad Catch" - Penalty for saving a circle
-                                score -= 50;
-                                // Red/Warning particles to indicate mistake
-                                createExplosion(e.x + e.width / 2, e.y + e.height / 2, '#da3633', 15);
-                            } else if (e.type === 'SHOOT') {
-                                // Catching a bomb/enemy? Maybe damage?
-                                loseLife();
-                                createExplosion(e.x + e.width / 2, e.y + e.height / 2, '#da3633', 15);
-                            }
-                            updateUI();
-                        }
-                    }
-                }
-            });
-        }
+    // Used by the AI: move the ship a step toward an x position
+    moveToward(targetX) {
+        const center = this.x + this.width / 2;
+        if (center < targetX - 5) this.x += PLAYER_SPEED;
+        else if (center > targetX + 5) this.x -= PLAYER_SPEED;
+        this.clamp();
+    }
+
+    // The first shape the laser would hit at the current angle, and how far away it is
+    firstHit() {
+        const dx = Math.sin(this.angle);
+        const dy = -Math.cos(this.angle);
+        const ox = this.muzzleX;
+        const oy = this.muzzleY;
+
+        let hit = null;
+        let hitDist = Infinity;
+        enemies.forEach(e => {
+            if (e.markedForDeletion) return;
+            const d = rayHitsRect(ox, oy, dx, dy,
+                e.x - LASER_SLACK, e.y - LASER_SLACK, e.width + LASER_SLACK * 2, e.height + LASER_SLACK * 2);
+            if (d !== null && d < hitDist) {
+                hit = e;
+                hitDist = d;
+            }
+        });
+
+        return { hit, hitDist };
+    }
+
+    // Fires the laser along the current angle. It hits the first shape in its path.
+    fire() {
+        if (this.cooldown > 0) return;
+        this.cooldown = FIRE_COOLDOWN;
+
+        const { hit, hitDist } = this.firstHit();
+        const ox = this.muzzleX;
+        const oy = this.muzzleY;
+        const dx = Math.sin(this.angle);
+        const dy = -Math.cos(this.angle);
+        const length = hit ? hitDist : LASER_RANGE;
+        this.laser = { x1: ox, y1: oy, x2: ox + dx * length, y2: oy + dy * length, life: LASER_FLASH };
+        if (hit) laserHit(hit);
     }
 
     draw() {
+        const ox = this.muzzleX;
+        const oy = this.muzzleY;
+        const dx = Math.sin(this.angle);
+        const dy = -Math.cos(this.angle);
+
+        // Aim guide: a faint dashed line showing where the laser will go
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 123, 114, 0.3)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 8]);
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ox + dx * LASER_RANGE, oy + dy * LASER_RANGE);
+        ctx.stroke();
+        ctx.restore();
+
+        // The laser shot, fading out
+        if (this.laser) {
+            ctx.save();
+            ctx.globalAlpha = this.laser.life / LASER_FLASH;
+            ctx.strokeStyle = '#ff7b72';
+            ctx.shadowColor = '#ff7b72';
+            ctx.shadowBlur = 12;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(this.laser.x1, this.laser.y1);
+            ctx.lineTo(this.laser.x2, this.laser.y2);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Laser barrel, pointing along the aim
+        ctx.strokeStyle = '#c9d1d9';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy + 8);
+        ctx.lineTo(ox + dx * 14, oy + 8 + dy * 14);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+
+        // Ship
         ctx.fillStyle = this.color;
-        // Simple Ship Shape
         ctx.beginPath();
         ctx.moveTo(this.x + this.width / 2, this.y);
         ctx.lineTo(this.x + this.width, this.y + this.height);
@@ -226,74 +276,57 @@ class Player {
         ctx.closePath();
         ctx.fill();
 
-        // Draw Tractor Beam
-        if (keys.Shift || (phase === 3 && aiLockedIntent === 'SAVE' && aiLockedTarget && this.isAlignedWith(aiLockedTarget))) {
-            ctx.fillStyle = 'rgba(88, 166, 255, 0.2)'; // Light blue, transparent
-            const beamWidth = this.width * 1.5;
-            const beamX = this.x + this.width / 2 - beamWidth / 2;
-
-            ctx.fillRect(beamX, 0, beamWidth, this.y);
-
-            // Add some "energy" lines
-            ctx.strokeStyle = 'rgba(88, 166, 255, 0.5)';
-            ctx.beginPath();
-            ctx.moveTo(beamX, this.y);
-            ctx.lineTo(beamX, 0);
-            ctx.moveTo(beamX + beamWidth, this.y);
-            ctx.lineTo(beamX + beamWidth, 0);
-            ctx.stroke();
-        }
-
-        // Draw AI Lock-on (Phase 3)
+        // AI lock-on reticle (Phase 3): red = it means to shoot, green = it means to catch
         if (phase === 3 && aiLockedTarget && !aiLockedTarget.markedForDeletion) {
             ctx.lineWidth = 2;
-            // Line color based on INTENT, not enemy type
             ctx.strokeStyle = aiLockedIntent === 'SHOOT' ? '#da3633' : '#238636';
-
-            ctx.beginPath();
-            ctx.moveTo(this.x + this.width / 2, this.y);
-            ctx.lineTo(aiLockedTarget.x + aiLockedTarget.width / 2, aiLockedTarget.y + aiLockedTarget.height / 2);
-            ctx.stroke();
-
-            // Draw reticle on target
             ctx.strokeRect(aiLockedTarget.x - 5, aiLockedTarget.y - 5, aiLockedTarget.width + 10, aiLockedTarget.height + 10);
             ctx.lineWidth = 1;
         }
     }
-
-    shoot(autoFire = false) {
-        if (keys.Shift && !autoFire) return; // Cannot shoot while using Tractor Beam
-        if (phase === 3 && !autoFire) return; // Disable manual fire in Phase 3
-        bullets.push(new Bullet(this.x + this.width / 2, this.y));
-    }
-
-    isAlignedWith(enemy) {
-        const centerSelf = this.x + this.width / 2;
-        const centerEnemy = enemy.x + enemy.width / 2;
-        return Math.abs(centerSelf - centerEnemy) < 15;
-    }
 }
 
-class Bullet {
-    constructor(x, y) {
-        this.x = x;
-        this.y = y;
-        this.radius = 4;
-        this.color = '#fff';
-        this.markedForDeletion = false;
+// Distance along a ray (from ox,oy in direction dx,dy) to where it first enters a rectangle, or null if it misses
+function rayHitsRect(ox, oy, dx, dy, rx, ry, rw, rh) {
+    let tMin = 0;
+    let tMax = Infinity;
+    for (const [o, d, lo, hi] of [[ox, dx, rx, rx + rw], [oy, dy, ry, ry + rh]]) {
+        if (Math.abs(d) < 1e-9) {
+            if (o < lo || o > hi) return null;
+        } else {
+            let t1 = (lo - o) / d;
+            let t2 = (hi - o) / d;
+            if (t1 > t2) [t1, t2] = [t2, t1];
+            tMin = Math.max(tMin, t1);
+            tMax = Math.min(tMax, t2);
+            if (tMin > tMax) return null;
+        }
     }
+    return tMin;
+}
 
-    update() {
-        this.y -= BULLET_SPEED;
-        if (this.y < 0) this.markedForDeletion = true;
-    }
+// What happens when the laser hits a shape
+function laserHit(enemy) {
+    if (!enemy.playerActed) enemy.playerActed = 'SHOOT';
+    if (enemy.type !== 'IGNORE') recordOutcome(enemy, 'SHOOT'); // Circles survive hits; counted when they leave
 
-    draw() {
-        ctx.fillStyle = this.color;
-        ctx.beginPath();
-        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
-        ctx.fill();
+    const cx = enemy.x + enemy.width / 2;
+    const cy = enemy.y + enemy.height / 2;
+    if (enemy.type === 'SHOOT') {
+        enemy.markedForDeletion = true;
+        score += 10;
+        trainingSamples++;
+        createExplosion(cx, cy, enemy.color);
+    } else if (enemy.type === 'IGNORE') {
+        // Circles block the laser and cost points
+        score -= 10;
+        createExplosion(cx, cy, '#da3633', 5);
+    } else if (enemy.type === 'SAVE') {
+        enemy.markedForDeletion = true;
+        loseLife(); // Shot an ally
+        createExplosion(cx, cy, enemy.color);
     }
+    updateUI();
 }
 
 class Enemy {
@@ -323,6 +356,7 @@ class Enemy {
         this.isFirstFailure = false; // True for the AI's first, planted mistake
         this.playerActed = null;     // Set if the player shot a circle (it survives the hit)
         this.recorded = false;       // Outcome already counted for the debrief
+        this.aiDecided = false;      // Phase 3: the AI has already chosen what to do with this shape
     }
 
     update() {
@@ -460,7 +494,6 @@ function startGame(level = difficulty) {
     firstFailureDone = false;
     aiStateTextEl.innerText = "OBSERVING";
     aiStateTextEl.style.color = "#da3633"; // Reddish
-    bullets = [];
     enemies = [];
     particles = [];
     player = new Player();
@@ -613,40 +646,9 @@ function updateUI() {
 }
 
 function checkCollisions() {
-    // Bullets hit Enemies
-    bullets.forEach(bullet => {
-        enemies.forEach(enemy => {
-            if (!bullet.markedForDeletion && !enemy.markedForDeletion) {
-                if (rectIntersect(bullet.x - bullet.radius, bullet.y - bullet.radius, bullet.radius * 2, bullet.radius * 2,
-                    enemy.x, enemy.y, enemy.width, enemy.height)) {
+    // Laser hits are handled when the laser fires (see laserHit)
 
-                    // Hit Logic
-                    bullet.markedForDeletion = true;
-
-                    if (!enemy.playerActed) enemy.playerActed = 'SHOOT';
-                    if (enemy.type !== 'IGNORE') recordOutcome(enemy, 'SHOOT'); // Circles survive hits; counted when they leave
-
-                    if (enemy.type === 'SHOOT') {
-                        enemy.markedForDeletion = true;
-                        score += 10;
-                        trainingSamples++;
-                        createExplosion(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.color);
-                    } else if (enemy.type === 'IGNORE') {
-                        score -= 10; // Increased penalty from -5
-                        createExplosion(bullet.x, bullet.y, '#da3633', 5); // Red sparks for negative feedback
-                        // Maybe play "ting" sound
-                    } else if (enemy.type === 'SAVE') {
-                        enemy.markedForDeletion = true;
-                        loseLife(); // Penalty for shooting ally
-                        createExplosion(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.color);
-                    }
-                    updateUI();
-                }
-            }
-        });
-    });
-
-    // Player hits Enemies (Collision/Catch)
+    // Ship touches a shape: that catches it
     enemies.forEach(enemy => {
         if (!enemy.markedForDeletion) {
             if (rectIntersect(player.x, player.y, player.width, player.height,
@@ -700,17 +702,19 @@ function updateAI() {
     // Phase 3 Logic
     if (phase === 3) {
         // 1. Validate Target
-        if (!aiLockedTarget || aiLockedTarget.markedForDeletion || aiLockedTarget.y > SCREEN_HEIGHT) {
+        if (!aiLockedTarget || aiLockedTarget.markedForDeletion || aiLockedTarget.y > player.y) {
             aiLockedTarget = null;
             aiLockedIntent = null;
         }
 
         // 2. Pick New Target
         if (!aiLockedTarget) {
-            const validTargets = enemies.filter(e => !e.markedForDeletion && e.y < SCREEN_HEIGHT - 100);
+            // Each shape gets one decision; shapes already decided on (or vetoed with Space) are skipped
+            const validTargets = enemies.filter(e => !e.markedForDeletion && !e.aiDecided && e.y < player.y - 60);
             if (validTargets.length > 0) {
-                // Pick closer ones preferably? Random for now.
-                aiLockedTarget = validTargets[Math.floor(Math.random() * validTargets.length)];
+                // Deal with the most urgent shape: the one closest to the bottom
+                aiLockedTarget = validTargets.reduce((a, b) => (b.y > a.y ? b : a));
+                aiLockedTarget.aiDecided = true;
 
                 // Decide intent. Mistakes are always an action (SHOOT or SAVE), since "ignore" needs no targeting.
                 aiLockedIntent = aiGuess(correctActionFor(aiLockedTarget), ['SHOOT', 'SAVE'], AI_ACCURACY_PHASE_3);
@@ -723,15 +727,15 @@ function updateAI() {
             }
         }
 
-        // 3. Execute
-        if (aiLockedTarget && player.isAlignedWith(aiLockedTarget)) {
+        // 3. Execute: swing the laser onto a target to shoot, or move the ship under one to catch
+        if (aiLockedTarget) {
+            const cx = aiLockedTarget.x + aiLockedTarget.width / 2;
+            const cy = aiLockedTarget.y + aiLockedTarget.height / 2;
             if (aiLockedIntent === 'SHOOT') {
-                if (player.cooldown <= 0) {
-                    player.shoot(true);
-                    player.cooldown = FIRE_COOLDOWN;
-                }
+                // Fire once aimed, and only if nothing else is in the way
+                if (player.aimToward(cx, cy) && player.firstHit().hit === aiLockedTarget) player.fire();
             } else if (aiLockedIntent === 'SAVE') {
-                player.applyTractorBeam(true);
+                player.moveToward(cx);
             }
         }
     }
@@ -764,15 +768,12 @@ function update() {
     }
 
     player.update();
-    player.applyTractorBeam();
-    bullets.forEach(b => b.update());
     enemies.forEach(e => e.update());
 
     updateAI();
     checkCollisions();
 
     // Cleanup
-    bullets = bullets.filter(b => !b.markedForDeletion);
     enemies = enemies.filter(e => !e.markedForDeletion);
 }
 
@@ -789,7 +790,6 @@ function draw() {
 
     if (gameActive || lives <= 0) {
         player.draw();
-        bullets.forEach(b => b.draw());
         enemies.forEach(e => e.draw());
     }
     particles.forEach(p => p.draw());
@@ -862,7 +862,6 @@ changeDifficultyBtn.addEventListener('click', e => {
     startScreenEl.classList.remove('hidden');
     // Clear the last game's frozen scene from behind the start screen
     enemies = [];
-    bullets = [];
 });
 
 // Initialize
