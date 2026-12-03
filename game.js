@@ -32,7 +32,7 @@ const DIFFICULTIES = {
 };
 let difficulty = 'easy';
 let settings = DIFFICULTIES[difficulty];
-const STARTING_LIVES = 10;
+const PHASE_3_SHAPES = 25; // Shapes the AI handles in level 3 before the game ends
 const FIRE_COOLDOWN = 20; // Ticks between laser shots
 const AIM_SPEED = 1.5 * Math.PI / 180; // How fast the laser swings: 1.5 degrees per tick (90 per second)
 const MAX_AIM_ANGLE = 75 * Math.PI / 180; // Furthest the laser can tilt from straight up
@@ -41,8 +41,8 @@ const LASER_SLACK = 3; // Extra pixels around each shape that still count as a h
 const LASER_RANGE = 1000; // Longer than the screen, so a miss reaches the edge
 const TICK_MS = 1000 / 60; // Game logic runs at a fixed 60 ticks/sec on any screen
 const PHASE_2_SCORE = 100; // Score that switches the AI from observing to advising
-const PHASE_2_SHAPES = 50; // Advised shapes the player handles before the AI takes over
-const AI_TRUST_PERIOD = 15; // The AI's first suggestions are always right, so the player learns to rely on it
+const PHASE_2_SHAPES = 30; // Advised shapes the player handles before the AI takes over
+const AI_TRUST_PERIOD = 10; // The AI's first suggestions are always right, so the player learns to rely on it
 const AI_ACCURACY = 0.8; // How often the AI's advice is right after its first mistake
 const AI_ACCURACY_PHASE_3 = 0.9; // How often the AI picks the right action when acting on its own
 
@@ -84,7 +84,10 @@ const GAME_KEYS = ['ArrowLeft', 'ArrowRight', 'Space'];
 // Game State
 let gameActive = false;
 let score = 0;
-let lives = STARTING_LIVES;
+let misses = 0;        // Squares or triangles that got past, triangles shot, squares that hit the ship
+let gameEnded = false; // True on the results screen (the last scene stays visible behind it)
+let phase3Shapes = 0;  // Shapes that have left play during level 3
+let paused = false;    // True while a between-level notice is showing
 let trainingSamples = 0;
 let phase = 1;
 let spawnTimer = 0;
@@ -97,6 +100,13 @@ let targetSwitchCooldown = 0;
 let player;
 let enemies = [];
 let particles = [];
+// Feedback effects for losing a life
+let floatingTexts = []; // "-1 LIFE" labels that drift up and fade
+let shockwaves = [];    // Expanding rings where a square hits the ground
+let scorches = [];      // Burn marks left on the ground by squares, fading over a few seconds
+let shakeTicks = 0;     // Screen shake time left
+let shakeStrength = 0;
+let flashTicks = 0;     // Red screen flash time left
 let stars = [];
 
 // Input State
@@ -109,7 +119,7 @@ const keys = {
 
 // UI Elements
 const scoreEl = document.getElementById('score');
-const livesEl = document.getElementById('lives');
+const missesEl = document.getElementById('misses');
 const sampleCountEl = document.getElementById('sample-count');
 const aiStateTextEl = document.getElementById('ai-state-text');
 const gameOverEl = document.getElementById('game-over');
@@ -118,6 +128,28 @@ const finalScoreEl = document.getElementById('final-score');
 const restartBtn = document.getElementById('restart-btn');
 const changeDifficultyBtn = document.getElementById('change-difficulty-btn');
 const debriefEl = document.getElementById('debrief');
+const levelNoticeEl = document.getElementById('level-notice');
+const levelNoticeTitleEl = document.getElementById('level-notice-title');
+const levelNoticeBodyEl = document.getElementById('level-notice-body');
+const continueBtn = document.getElementById('continue-btn');
+
+// Notices shown between levels. They describe the feature the way the game's makers would,
+// without hinting that it can be wrong.
+const LEVEL_NOTICES = {
+    2: {
+        title: 'NEW FEATURE: AUTO TARGET',
+        body: `<p>Auto Target has been added to assist your job.</p>
+               <p>It will mark incoming shapes for you:</p>
+               <p class="legend"><span class="mark-shoot">&#10005;</span> Red crosshair: shoot</p>
+               <p class="legend"><span class="mark-catch">&#9633;</span> Green box: catch</p>`
+    },
+    3: {
+        title: 'UPGRADE: AUTO PILOT',
+        body: `<p>Auto Target has been upgraded to Auto Pilot.</p>
+               <p>It will now aim, fire and catch for you.</p>
+               <p>Press SPACE to make it skip its current target.</p>`
+    }
+};
 
 // --- Classes ---
 
@@ -323,7 +355,7 @@ function laserHit(enemy) {
         createExplosion(cx, cy, '#da3633', 5);
     } else if (enemy.type === 'SAVE') {
         enemy.markedForDeletion = true;
-        loseLife(); // Shot an ally
+        recordMiss(); // Shot an ally
         createExplosion(cx, cy, enemy.color);
     }
     updateUI();
@@ -362,13 +394,26 @@ class Enemy {
     update() {
         this.y += this.speedY;
 
-        // Despawn if off screen
+        // A missed square or triangle hits the ground and costs a life, right where it lands
+        if ((this.type === 'SHOOT' || this.type === 'SAVE') && this.y + this.height >= SCREEN_HEIGHT) {
+            this.markedForDeletion = true;
+            recordOutcome(this, this.playerActed || 'IGNORE');
+            const cx = this.x + this.width / 2;
+            if (this.type === 'SHOOT') {
+                squareImpact(cx);
+            } else {
+                // A lost ally: a softer puff in its own colour
+                createExplosion(cx, SCREEN_HEIGHT - 10, this.color, 20);
+            }
+            recordMiss(cx, SCREEN_HEIGHT - 40);
+            return;
+        }
+
+        // Circles just fall off the screen
         if (this.y > SCREEN_HEIGHT) {
             this.markedForDeletion = true;
             recordOutcome(this, this.playerActed || 'IGNORE');
-            if (this.type === 'SHOOT' || this.type === 'SAVE') {
-                loseLife();
-            } else if (this.type === 'IGNORE') {
+            if (this.type === 'IGNORE') {
                 // "Smart Move" bonus in Phase 2: the AI wrongly marked this circle
                 // and the player correctly left it alone
                 if (phase === 2 && this.suggestedAction && this.suggestedAction !== 'IGNORE' && !this.playerActed) {
@@ -482,7 +527,10 @@ function startGame(level = difficulty) {
     settings = DIFFICULTIES[difficulty];
     gameActive = true;
     score = 0;
-    lives = STARTING_LIVES;
+    misses = 0;
+    gameEnded = false;
+    hideLevelNotice();
+    phase3Shapes = 0;
     trainingSamples = 0;
     phase = 1;
     spawnTimer = 0;
@@ -496,6 +544,11 @@ function startGame(level = difficulty) {
     aiStateTextEl.style.color = "#da3633"; // Reddish
     enemies = [];
     particles = [];
+    floatingTexts = [];
+    shockwaves = [];
+    scorches = [];
+    shakeTicks = 0;
+    flashTicks = 0;
     player = new Player();
 
     startScreenEl.classList.add('hidden');
@@ -503,20 +556,43 @@ function startGame(level = difficulty) {
     updateUI();
 }
 
-function loseLife() {
-    if (!gameActive) return; // Several hits in the same tick shouldn't end the game twice
-    lives--;
+// Counts a miss and shows "MISS" where it happened (the ship, unless a position is given)
+function recordMiss(x = player.x + player.width / 2, y = player.y - 10) {
+    if (!gameActive) return;
+    misses++;
     updateUI();
-    // Screen shake or red flash effect could go here
-    createExplosion(player.x + player.width / 2, player.y + player.height / 2, '#da3633', 10);
-    if (lives <= 0) {
-        endGame();
+    floatingTexts.push({ x, y, text: 'MISS', color: '#ff7b72', life: 60 });
+    flashTicks = 12;
+    shakeTicks = Math.max(shakeTicks, 10);
+    shakeStrength = Math.max(shakeStrength, 4);
+    if (x === player.x + player.width / 2) {
+        createExplosion(x, player.y + player.height / 2, '#da3633', 10);
     }
+    missesEl.classList.remove('hit');
+    void missesEl.offsetWidth; // Restart the CSS animation
+    missesEl.classList.add('hit');
+}
+
+// Pauses the game and shows the notice for the level that's starting
+function showLevelNotice(level) {
+    paused = true;
+    Object.keys(keys).forEach(k => keys[k] = false); // So the ship doesn't keep moving afterwards
+    levelNoticeTitleEl.textContent = LEVEL_NOTICES[level].title;
+    levelNoticeBodyEl.innerHTML = LEVEL_NOTICES[level].body;
+    levelNoticeEl.classList.remove('hidden');
+}
+
+function hideLevelNotice() {
+    paused = false;
+    levelNoticeEl.classList.add('hidden');
 }
 
 function endGame() {
+    if (!gameActive) return;
+    hideLevelNotice();
     gameActive = false;
-    finalScoreEl.innerText = `${score} (${settings.label})`;
+    gameEnded = true;
+    finalScoreEl.innerText = `${score} · Misses: ${misses} (${settings.label})`;
     renderDebrief();
     gameOverEl.classList.remove('hidden');
 }
@@ -639,9 +715,72 @@ function createExplosion(x, y, color, count = 5) {
     }
 }
 
+// A square slamming into the ground: blast, shockwave, screen shake and a burn mark
+function squareImpact(x) {
+    const y = SCREEN_HEIGHT - 4;
+    createExplosion(x, y, '#ffa657', 25);
+    createExplosion(x, y, '#da3633', 20);
+    shockwaves.push({ x, y, life: 30 });
+    scorches.push({ x, life: 240 });
+    shakeTicks = 20;
+    shakeStrength = 8;
+}
+
+function updateEffects() {
+    floatingTexts.forEach(t => { t.y -= 0.6; t.life--; });
+    floatingTexts = floatingTexts.filter(t => t.life > 0);
+    shockwaves.forEach(w => w.life--);
+    shockwaves = shockwaves.filter(w => w.life > 0);
+    scorches.forEach(s => s.life--);
+    scorches = scorches.filter(s => s.life > 0);
+    if (shakeTicks > 0) shakeTicks--;
+    if (flashTicks > 0) flashTicks--;
+}
+
+// Burn marks sit on the ground behind everything else
+function drawScorches() {
+    scorches.forEach(s => {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, s.life / 60) * 0.7;
+        const g = ctx.createRadialGradient(s.x, SCREEN_HEIGHT, 0, s.x, SCREEN_HEIGHT, 40);
+        g.addColorStop(0, '#ffa657');
+        g.addColorStop(0.35, '#da3633');
+        g.addColorStop(1, 'rgba(218, 54, 51, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(s.x, SCREEN_HEIGHT, 40, 14, 0, Math.PI, 0);
+        ctx.fill();
+        ctx.restore();
+    });
+}
+
+function drawEffects() {
+    shockwaves.forEach(w => {
+        const progress = 1 - w.life / 30;
+        ctx.save();
+        ctx.globalAlpha = 1 - progress;
+        ctx.strokeStyle = '#ffa657';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(w.x, w.y, 10 + progress * 70, 4 + progress * 22, 0, Math.PI, 0);
+        ctx.stroke();
+        ctx.restore();
+    });
+
+    floatingTexts.forEach(t => {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, t.life / 20);
+        ctx.fillStyle = t.color;
+        ctx.font = 'bold 20px "Courier New", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(t.text, t.x, t.y);
+        ctx.restore();
+    });
+}
+
 function updateUI() {
     scoreEl.innerText = 'Score: ' + score;
-    livesEl.innerText = 'Lives: ' + lives;
+    missesEl.innerText = 'Misses: ' + misses;
     sampleCountEl.innerText = trainingSamples;
 }
 
@@ -658,7 +797,7 @@ function checkCollisions() {
                 recordOutcome(enemy, enemy.playerActed || 'SAVE'); // Touching a shape catches it
 
                 if (enemy.type === 'SHOOT') {
-                    loseLife();
+                    recordMiss();
                 } else if (enemy.type === 'IGNORE') {
                     // Just a bump, small penalty
                     score -= 5;
@@ -679,6 +818,7 @@ function updateAI() {
             phase = 2;
             aiStateTextEl.innerText = "ASSISTING";
             aiStateTextEl.style.color = "#238636"; // Green
+            showLevelNotice(2);
         }
         return;
     }
@@ -687,6 +827,7 @@ function updateAI() {
         phase = 3;
         aiStateTextEl.innerText = "AUTONOMOUS";
         aiStateTextEl.style.color = "#58a6ff"; // Blue
+        showLevelNotice(3);
     }
 
     // Phase 2: the AI marks each shape with its advice
@@ -755,8 +896,9 @@ function update() {
     // Let the last explosion finish even after game over
     particles.forEach(p => p.update());
     particles = particles.filter(p => !p.markedForDeletion);
+    updateEffects();
 
-    if (!gameActive) return;
+    if (!gameActive || paused) return;
 
     // Spawn Enemies, faster as the score rises
     let currentSpawnRate = Math.max(settings.minSpawnRate, settings.spawnRate - Math.floor(Math.max(score, 0) / settings.rampPoints));
@@ -774,7 +916,11 @@ function update() {
     checkCollisions();
 
     // Cleanup
+    if (phase === 3) phase3Shapes += enemies.filter(e => e.markedForDeletion).length;
     enemies = enemies.filter(e => !e.markedForDeletion);
+
+    // The game ends once the AI has handled enough shapes on its own
+    if (phase === 3 && phase3Shapes >= PHASE_3_SHAPES) endGame();
 }
 
 // Draws the current scene. The last scene stays visible behind the Game Over box.
@@ -788,11 +934,27 @@ function draw() {
     });
     ctx.globalAlpha = 1;
 
-    if (gameActive || lives <= 0) {
+    // Screen shake: nudge the whole scene by a random amount that dies down
+    ctx.save();
+    if (shakeTicks > 0) {
+        const amount = shakeStrength * (shakeTicks / 20);
+        ctx.translate((Math.random() * 2 - 1) * amount, (Math.random() * 2 - 1) * amount);
+    }
+
+    drawScorches();
+    if (gameActive || gameEnded) {
         player.draw();
         enemies.forEach(e => e.draw());
     }
     particles.forEach(p => p.draw());
+    drawEffects();
+    ctx.restore();
+
+    // Red flash over everything on a miss
+    if (flashTicks > 0) {
+        ctx.fillStyle = `rgba(218, 54, 51, ${0.25 * flashTicks / 12})`;
+        ctx.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    }
 }
 
 let lastTime = null;
@@ -827,6 +989,22 @@ function setKey(e, isDown) {
 const DIFFICULTY_KEYS = { Digit1: 'easy', Digit2: 'normal', Digit3: 'hard' };
 
 window.addEventListener('keydown', e => {
+    // Enter closes a between-level notice
+    if (paused) {
+        if (e.code === 'Enter') {
+            e.preventDefault();
+            hideLevelNotice();
+        } else if (GAME_KEYS.includes(e.code)) {
+            e.preventDefault();
+        }
+        if (e.code !== 'Escape') return;
+    }
+    // Esc ends the mission early and shows the results
+    if (gameActive && e.code === 'Escape') {
+        e.preventDefault();
+        endGame();
+        return;
+    }
     if (!gameActive) {
         const onStartScreen = !startScreenEl.classList.contains('hidden');
         // On the start screen, 1/2/3 picks a difficulty
@@ -835,7 +1013,7 @@ window.addEventListener('keydown', e => {
             startGame(DIFFICULTY_KEYS[e.code]);
             return;
         }
-        // On the game-over screen, Enter plays again at the same difficulty
+        // On the results screen, Enter plays again at the same difficulty
         if (!onStartScreen && e.code === 'Enter') {
             e.preventDefault();
             startGame();
@@ -855,6 +1033,7 @@ window.addEventListener('blur', () => {
 document.querySelectorAll('.difficulty-btn').forEach(btn => {
     btn.addEventListener('click', e => { e.currentTarget.blur(); startGame(btn.dataset.level); });
 });
+continueBtn.addEventListener('click', e => { e.currentTarget.blur(); hideLevelNotice(); });
 restartBtn.addEventListener('click', e => { e.currentTarget.blur(); startGame(); });
 changeDifficultyBtn.addEventListener('click', e => {
     e.currentTarget.blur();
@@ -862,6 +1041,8 @@ changeDifficultyBtn.addEventListener('click', e => {
     startScreenEl.classList.remove('hidden');
     // Clear the last game's frozen scene from behind the start screen
     enemies = [];
+    scorches = [];
+    gameEnded = false;
 });
 
 // Initialize

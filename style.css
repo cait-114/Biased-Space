@@ -40,7 +40,7 @@ canvas {
 }
 
 #score,
-#lives {
+#misses {
     position: absolute;
     top: 10px;
     font-size: 20px;
@@ -51,12 +51,13 @@ canvas {
     left: 20px;
 }
 
-#lives {
+#misses {
     right: 20px;
 }
 
 #game-over,
-#start-screen {
+#start-screen,
+#level-notice {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -215,4 +216,48 @@ button.secondary:hover {
 
 .choose {
     margin: 18px 0 10px;
+}
+
+/* Misses counter pulses red on a miss */
+#misses.hit {
+    transform-origin: right center;
+    animation: miss-hit 0.6s ease-out;
+}
+
+@keyframes miss-hit {
+    0% { color: #ff7b72; transform: scale(1.4); }
+    100% { color: var(--text-color); transform: scale(1); }
+}
+
+/* Notice shown between levels */
+#level-notice {
+    z-index: 2;
+    width: 560px;
+    box-sizing: border-box;
+}
+
+#level-notice h2 {
+    color: #58a6ff;
+    letter-spacing: 2px;
+    margin: 0 0 16px;
+}
+
+#level-notice-body {
+    margin-bottom: 20px;
+}
+
+#level-notice-body p {
+    margin: 8px 0;
+}
+
+#level-notice .legend {
+    font-weight: bold;
+}
+
+.mark-shoot {
+    color: #da3633;
+}
+
+.mark-catch {
+    color: #238636;
 }

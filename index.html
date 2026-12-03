@@ -13,10 +13,10 @@
         <canvas id="gameCanvas" width="800" height="600"></canvas>
         <div id="ui-layer">
             <div id="score">Score: 0</div>
-            <div id="lives">Lives: 10</div>
+            <div id="misses">Misses: 0</div>
             <div id="game-over" class="hidden">
-                <h1>GAME OVER</h1>
-                <p>Final Score: <span id="final-score">0</span></p>
+                <h1>MISSION COMPLETE</h1>
+                <p>Score: <span id="final-score">0</span></p>
                 <div id="debrief"></div>
                 <div class="buttons">
                     <button id="restart-btn">Play Again</button>
@@ -24,13 +24,19 @@
                 </div>
                 <p class="hint">or press ENTER to play again</p>
             </div>
+            <div id="level-notice" class="hidden">
+                <h2 id="level-notice-title"></h2>
+                <div id="level-notice-body"></div>
+                <button id="continue-btn">Continue</button>
+                <p class="hint">or press ENTER</p>
+            </div>
             <div id="ai-status">
                 <p>AI STATUS: <span id="ai-state-text" class="blink">OBSERVING</span></p>
                 <p>SAMPLES: <span id="sample-count">0</span></p>
             </div>
             <div id="start-screen">
                 <h1>BIASED SPACE</h1>
-                <p>ARROWS aim the laser &middot; SPACE fires<br>Hold SHIFT + ARROWS to move and catch</p>
+                <p>ARROWS aim the laser &middot; SPACE fires<br>Hold SHIFT + ARROWS to move and catch &middot; ESC ends the mission</p>
                 <div class="rules">
                     <p><span class="icon square">■</span> SHOOT (Square)</p>
                     <p><span class="icon circle">●</span> IGNORE (Circle)</p>
